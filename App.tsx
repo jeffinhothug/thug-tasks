@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { signOut } from "firebase/auth";
 import Sidebar from './components/Sidebar';
 import TaskCard from './components/TaskCard';
@@ -10,7 +10,7 @@ import MobileMenu from './components/MobileMenu';
 import Entrada from './components/Entrada';
 import SettingsView from './components/SettingsView';
 import NotificationMonitor from './components/NotificationMonitor';
-import { APP_VERSION } from './src/constants';
+import { APP_VERSION, MASTER_EMAIL } from './src/constants';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 import {
@@ -21,19 +21,20 @@ import {
   updateTask,
   groupTasksByDate,
   recalculateAllPriorities,
-  cleanupOldTasks,
-  deleteTask
+  deleteTask,
+  parseDueDate
 } from './services/taskLogic';
 import { auth } from './services/firebase';
-import { requestNotificationPermission, sendBroadcastNotification } from './services/messaging';
-import { Task, NewTaskInput, TaskPriority } from './types';
-import { Search, Info, Menu } from 'lucide-react';
+import { sendBroadcastNotification } from './services/messaging';
+import { Task, NewTaskInput, TaskSaveAttempt } from './types';
+import { Search, Info, Menu, LogOut } from 'lucide-react';
 import dayjs from 'dayjs';
 import 'dayjs/locale/pt-br';
 import Toast from './components/Toast';
 
 // Configuração global do idioma
 dayjs.locale('pt-br');
+
 
 const App: React.FC = () => {
 
@@ -43,6 +44,10 @@ const App: React.FC = () => {
   // Estado dos Dados
   const [pendingTasks, setPendingTasks] = useState<Task[]>([]);
   const [completedTasks, setCompletedTasks] = useState<Task[]>([]);
+  const [loadedPending, setLoadedPending] = useState(false);
+  const [loadedCompleted, setLoadedCompleted] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [subscriptionNonce, setSubscriptionNonce] = useState(0);
 
   // Estado da UI
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -51,23 +56,21 @@ const App: React.FC = () => {
   const [completeModalTask, setCompleteModalTask] = useState<Task | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [isOffline, setIsOffline] = useState(false);
+  // null = ainda conferindo a sessão; '' = deslogado; uid = logado
   const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [isStartupGuideOpen, setIsStartupGuideOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+
+  // Travas por ação (toque duplo não duplica; uma ação não trava as outras)
+  const submittingRef = useRef(false);
+  const busyTaskIdsRef = useRef<Set<string>>(new Set());
 
   // PWA Update Logic
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
-  } = useRegisterSW({
-    onRegistered(r) {
-      console.log('SW Registered:', r);
-    },
-    onRegisterError(error) {
-      console.error('SW registration error', error);
-    },
-  });
+  } = useRegisterSW({});
 
   const handleCheckForUpdates = () => {
     if (needRefresh) {
@@ -92,85 +95,116 @@ const App: React.FC = () => {
     setToast({ message, type });
   };
 
-  const handleManualLogin = () => {
-    // Agora o login é feito via componente Entrada
-    setAuthUserId(null);
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      showToast('Não foi possível sair agora. Tente de novo.', 'error');
+      return;
+    }
+    // Limpa tudo da tela; a tela de entrada volta pelo monitor de sessão.
+    setPendingTasks([]);
+    setCompletedTasks([]);
+    setLoadedPending(false);
+    setLoadedCompleted(false);
+    setSearchTerm('');
+    setActiveTab('pending');
+    setIsMobileMenuOpen(false);
+    setIsFormOpen(false);
+    setCompleteModalTask(null);
+    showToast('Você saiu da conta.');
   };
 
-
-  // Inicialização
+  // 0. Monitor de Autenticação: dados só depois do login confirmado.
   useEffect(() => {
-    // 0. Monitor de Autenticação
     const unsubscribeAuth = auth.onAuthStateChanged((user) => {
-      if (user) {
+      setAuthChecked(true);
+      if (user && user.email === MASTER_EMAIL) {
         setAuthUserId(user.uid);
-        // Solicita permissão e salva token se houver usuário
-        requestNotificationPermission(user.uid);
+      } else if (user) {
+        // Conta que não é a do dono: desloga e não carrega nada.
+        setAuthUserId('');
+        signOut(auth).catch(() => {});
+        showToast('Esta conta não tem acesso ao Thug Tasks.', 'error');
       } else {
-        setAuthUserId(null);
+        setAuthUserId('');
       }
     });
+    return unsubscribeAuth;
+  }, []);
 
-    // 1. Inscrição nos dados
+  // 1. Inscrição nos dados + manutenção, só logado.
+  // A limpeza de concluídas antigas NÃO roda aqui: apagar histórico exige
+  // confirmação explícita (e backup exportado antes), nunca sozinha.
+  useEffect(() => {
+    if (!authUserId) return;
+
+    setLoadedPending(false);
+    setLoadedCompleted(false);
+    setLoadError(null);
+
     const unsubscribePending = subscribeToPendingTasks(
-      (tasks, isOffline) => {
+      (tasks, offline) => {
         setPendingTasks(tasks);
-        setIsOffline(isOffline);
+        setIsOffline(offline);
+        setLoadedPending(true);
       },
-      (error) => showToast(`Erro Crítico de Conexão: ${error.message}`, 'error')
-    );
-    const unsubscribeCompleted = subscribeToCompletedTasks(setCompletedTasks);
-
-    // 2. Executar manutenção
-    const initMaintenance = async () => {
-      await recalculateAllPriorities();
-      await cleanupOldTasks();
-
-      if ('Notification' in window && Notification.permission === 'default') {
-        Notification.requestPermission();
+      () => {
+        setLoadedPending(true);
+        setLoadError('Não foi possível carregar suas tarefas. Confira a conexão e toque em Tentar de novo.');
       }
-    };
-    initMaintenance();
+    );
+    const unsubscribeCompleted = subscribeToCompletedTasks(
+      (tasks) => {
+        setCompletedTasks(tasks);
+        setLoadedCompleted(true);
+      },
+      () => setLoadedCompleted(true)
+    );
+
+    recalculateAllPriorities().catch(() => {
+      // Prioridade é recalculada na próxima abertura; não trava o uso.
+    });
 
     return () => {
-      unsubscribeAuth();
       unsubscribePending();
       unsubscribeCompleted();
     };
-  }, []);
+  }, [authUserId, subscriptionNonce]);
 
-
-  // Auxiliar de Notificação
+  // Auxiliar de Notificação: nunca pede permissão aqui.
+  // Permissão só por gesto do usuário, no botão das Configurações.
   const sendNotification = async (title: string, options?: NotificationOptions) => {
+    if (!('Notification' in window)) {
+      showToast('Este navegador não suporta notificações.', 'error');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
+      showToast('Ative as notificações em Configurações para receber lembretes neste aparelho.', 'error');
+      return;
+    }
+
+    const enhancedOptions = {
+      icon: '/icon.svg',
+      badge: '/icon.svg',
+      vibrate: [200, 100, 200],
+      requireInteraction: true,
+      ...options
+    } as NotificationOptions;
+
     try {
-      if (!('Notification' in window)) {
-        return;
-      }
-
-      if (Notification.permission !== 'granted') {
-        const permission = await Notification.requestPermission();
-        if (permission !== 'granted') return;
-      }
-
-      const enhancedOptions = {
-        icon: '/icon.svg',
-        badge: '/icon.svg', // Pequeno ícone na barra (Android)
-        vibrate: [200, 100, 200], // Vibrar: Tumm-tumm
-        requireInteraction: true, // No PC, a notificação fica até clicar (Windows Toast persistente)
-        ...options
-      } as NotificationOptions;
-
-      // Tenta usar ServiceWorker para notificações ricas (Mobile/Barra de Status)
       const registration = await navigator.serviceWorker.getRegistration();
       if (registration) {
         await registration.showNotification(title, enhancedOptions);
       } else {
-        // Fallback para API clássica (PC sem SW)
         new Notification(title, enhancedOptions);
       }
-    } catch (err) {
-      // Falha silenciosa ou log de produção se necessário
-      new Notification(title, options);
+    } catch {
+      try {
+        new Notification(title, enhancedOptions);
+      } catch {
+        showToast('Não foi possível mostrar a notificação neste aparelho.', 'error');
+      }
     }
   };
 
@@ -181,9 +215,8 @@ const App: React.FC = () => {
     });
   };
 
-  // Hook de Verificação de Domínio e Notificações
+  // Verificação de domínio (uma vez)
   useEffect(() => {
-    // 1. Verificar se está no domínio correto (Evita versões antigas/links errados)
     const currentHost = window.location.hostname;
     const officialHost = 'thug-tasks-jeffinho.web.app';
     const isLocal = currentHost === 'localhost' || currentHost === '127.0.0.1';
@@ -191,16 +224,13 @@ const App: React.FC = () => {
     if (!isLocal && currentHost !== officialHost) {
       showToast(`⚠️ Você pode estar em um link antigo! O oficial é: ${officialHost}`, "error");
     }
+  }, []);
 
-    // 2. Permissão de Notificação
-    if ('Notification' in window) {
-      if (Notification.permission === 'default') {
-        Notification.requestPermission();
-      }
-    }
+  // Lembretes com o app aberto (push com app fechado não existe hoje).
+  useEffect(() => {
+    if (!authUserId || !loadedPending) return;
 
     const checkNotifications = () => {
-      // ... resto do código igual ...
       const now = dayjs();
       const hour = now.hour();
       const minute = now.minute();
@@ -225,22 +255,26 @@ const App: React.FC = () => {
             message = `⏰ Daqui a pouco: "${task.title}"`;
           }
         } else if (task.dueDate) {
-          const dueDate = dayjs(task.dueDate);
-          // Notifica às 08:00 se for pro dia
-          if (dueDate.isSame(now, 'day') && hour === 8 && minute < 15) {
+          // Dia local, sem virar o dia anterior (erro 78)
+          if (parseDueDate(task.dueDate).isSame(now, 'day') && hour === 8 && minute < 15) {
             shouldNotify = true;
             message = `📅 Missão de Hoje: "${task.title}"`;
           }
         }
 
         if (shouldNotify) {
-          sendBroadcastNotification('Thug Tasks Alert', message, authUserId!, 'task');
-          localStorage.setItem(notifiedKey, 'true');
+          // dedupeId: PC e celular abertos geram um aviso só.
+          // Só marca como avisado se gravou; se falhar, tenta no próximo ciclo.
+          sendBroadcastNotification(
+            'Thug Tasks Alert', message, authUserId, 'task',
+            `task-${task.id}-${now.format('YYYY-MM-DD-HH')}`
+          ).then(ok => {
+            if (ok) localStorage.setItem(notifiedKey, 'true');
+          });
         }
       });
 
       // 2. Lembrete de Engajamento Noturno (20h)
-      // Verifica se é entre 20:00 e 20:59
       if (hour === 20) {
         const engagementKey = `engagement-${now.format('YYYY-MM-DD')}`;
         if (!localStorage.getItem(engagementKey)) {
@@ -251,30 +285,33 @@ const App: React.FC = () => {
             title = '⚠️ Revisão Noturna';
             body = `Você tem ${pendingTasks.length} missões pendentes. Vai encerrar o dia assim?`;
           } else {
-            // Se não tem pendentes, talvez sugerir criar para amanhã
             title = '🌙 Noite Livre?';
             body = 'Noite livre? Aproveite para revisar ou criar uma nova missão para amanhã.';
           }
 
-          sendBroadcastNotification(title, body, authUserId!, 'engagement');
-          localStorage.setItem(engagementKey, 'true');
+          sendBroadcastNotification(
+            title, body, authUserId, 'engagement',
+            `engagement-${now.format('YYYY-MM-DD')}`
+          ).then(ok => {
+            if (ok) localStorage.setItem(engagementKey, 'true');
+          });
         }
       }
     };
 
-    const timer = setInterval(checkNotifications, 5 * 60 * 1000); // Check a cada 5 min em vez de 15
+    const timer = setInterval(checkNotifications, 5 * 60 * 1000);
     checkNotifications();
 
     return () => clearInterval(timer);
-  }, [pendingTasks]);
+  }, [pendingTasks, authUserId, loadedPending]);
 
   // Lógica de Filtro
   const filterTasks = (tasks: Task[]) => {
-    if (!searchTerm) return tasks;
-    const lower = searchTerm.toLowerCase();
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return tasks;
     return tasks.filter(t =>
-      t.title.toLowerCase().includes(lower) ||
-      t.description?.toLowerCase().includes(lower)
+      t.title.toLowerCase().includes(term) ||
+      t.description?.toLowerCase().includes(term)
     );
   };
 
@@ -297,104 +334,128 @@ const App: React.FC = () => {
     setIsFormOpen(true);
   };
 
-  const handleSubmitTask = async (input: NewTaskInput) => {
-    if (isProcessing) return;
-    setIsProcessing(true);
+  // Erro sobe para o formulário, que fica aberto com o digitado.
+  const handleSubmitTask = async (input: NewTaskInput, attempt: TaskSaveAttempt) => {
+    if (submittingRef.current) throw new Error('Já está salvando. Aguarde a confirmação.');
+    submittingRef.current = true;
     try {
       if (editingTaskId) {
         await updateTask(editingTaskId, input);
         showToast('Tarefa atualizada!');
       } else {
-        await addTask(input);
+        await addTask(input, attempt);
         showToast('Tarefa salva com sucesso!');
       }
-      setIsFormOpen(false);
       setEditingTaskId(null);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';
-      showToast(`Erro ao salvar: ${errorMessage}`, 'error');
     } finally {
-      setIsProcessing(false);
+      submittingRef.current = false;
     }
   };
 
-  const handleQuickAdd = async (title: string, dueDate: string) => {
-    if (isProcessing) return;
-    setIsProcessing(true);
-    try {
-      await addTask({
-        title,
-        dueDate,
-        isPinned: false
-      });
-      showToast('Missão adicionada!');
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';
-      showToast(`Erro ao criar rápida: ${errorMessage}`, 'error');
-    } finally {
-      setIsProcessing(false);
-    }
+  // Erro sobe para o campo rápido, que mantém o digitado.
+  const handleQuickAdd = async (title: string, dueDate: string, attempt: TaskSaveAttempt) => {
+    await addTask({ title, dueDate, isPinned: false }, attempt);
+    showToast('Missão adicionada!');
   };
 
   const handlePin = async (id: string, isPinned: boolean) => {
-    await updateTask(id, { isPinned });
+    if (busyTaskIdsRef.current.has(id)) return;
+    busyTaskIdsRef.current.add(id);
+    try {
+      await updateTask(id, { isPinned });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Não foi possível fixar a tarefa.', 'error');
+    } finally {
+      busyTaskIdsRef.current.delete(id);
+    }
   };
 
   const handleDeleteTask = async (id: string) => {
-    if (isProcessing) return;
-    if (confirm('Tem certeza que deseja explodir essa missão?')) {
-      setIsProcessing(true);
-      try {
-        await deleteTask(id);
-        showToast('Missão abortada (deletada)!');
-      } catch (error) {
-        showToast('Erro ao deletar tarefa', 'error');
-      } finally {
-        setIsProcessing(false);
+    if (busyTaskIdsRef.current.has(id)) return;
+    if (!confirm('Tem certeza que deseja explodir essa missão?')) return;
+    busyTaskIdsRef.current.add(id);
+    try {
+      await deleteTask(id);
+      showToast('Missão abortada (deletada)!');
+      if (editingTaskId === id) {
+        setIsFormOpen(false);
+        setEditingTaskId(null);
       }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Não foi possível excluir a tarefa.', 'error');
+    } finally {
+      busyTaskIdsRef.current.delete(id);
     }
   };
 
-  const initiateComplete = (task: Task) => {
-    setCompleteModalTask(task);
+  // Concluir é direto, sem modal obrigatório. Depois abre a nota opcional;
+  // fechar sem nota não perde nada (nota existente é preservada).
+  const initiateComplete = async (task: Task) => {
+    if (busyTaskIdsRef.current.has(task.id)) return;
+    busyTaskIdsRef.current.add(task.id);
+    try {
+      await completeTask(task.id);
+      showToast('Tarefa concluída!');
+      if ('vibrate' in navigator) {
+        navigator.vibrate([100]);
+      }
+      setCompleteModalTask(task);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Não foi possível concluir a tarefa.', 'error');
+    } finally {
+      busyTaskIdsRef.current.delete(task.id);
+    }
   };
 
-  const confirmComplete = async (id: string, note: string, createFollowUp: boolean) => {
-    if (isProcessing) return;
-    if (completeModalTask) {
-      setIsProcessing(true);
-      try {
-        await completeTask(id, note);
-        showToast('Tarefa concluída!');
-
-        // Feedback Tátil PWA: Vibrar curto ao concluir missão
-        if ('vibrate' in navigator) {
-          navigator.vibrate([100]);
-        }
-
-        if (createFollowUp) {
-          setFormInitialData({
-            title: `Seguimento: ${completeModalTask.title}`,
-            description: `Ref: ${completeModalTask.title} concluída em ${dayjs().format('D MMM, YYYY')}. ${note}`,
-            isPinned: true
-          });
-          setTimeout(() => setIsFormOpen(true), 100);
-        }
-      } catch (error) {
-        showToast('Erro ao concluir tarefa', 'error');
-      } finally {
-        setIsProcessing(false);
-      }
+  // Nota/seguimento opcionais, depois de concluída. Erro sobe para o
+  // modal, que fica aberto com a nota digitada.
+  const saveCompletionNote = async (id: string, note: string, createFollowUp: boolean) => {
+    const task = completeModalTask;
+    if (note.trim() && note.trim() !== (task?.completionNote || '').trim()) {
+      await updateTask(id, { completionNote: note.trim() });
+      showToast('Nota salva!');
     }
-    setCompleteModalTask(null);
+    if (createFollowUp && task) {
+      setEditingTaskId(null);
+      setFormInitialData({
+        title: `Seguimento: ${task.title}`,
+        description: `Ref: ${task.title} concluída em ${dayjs().format('D MMM, YYYY')}. ${note}`,
+        isPinned: true
+      });
+      setTimeout(() => setIsFormOpen(true), 100);
+    }
   };
 
   const groupedCompleted = groupTasksByDate(filterTasks(completedTasks));
   const displayedPending = filterTasks(pendingTasks);
 
-  if (!authUserId) {
-    return <Entrada onAuthenticated={(uid) => setAuthUserId(uid)} />;
+  // Conferindo a sessão: nada de piscar a tela de entrada nem "Tudo limpo".
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-background text-zinc-100 flex items-center justify-center p-6" aria-busy="true">
+        <p className="text-zinc-400 text-sm">Carregando…</p>
+      </div>
+    );
   }
+
+  if (!authUserId) {
+    return (
+      <>
+        {toast && (
+          <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
+        )}
+        <Entrada onAuthenticated={(uid) => setAuthUserId(uid)} />
+      </>
+    );
+  }
+
+  const skeletonCards = (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4" aria-busy="true" aria-label="Carregando tarefas">
+      {[0, 1, 2, 3, 4, 5].map(i => (
+        <div key={i} className="h-36 rounded-2xl bg-zinc-900 border border-zinc-800 animate-pulse" />
+      ))}
+    </div>
+  );
 
   return (
     <div className="flex min-h-screen bg-background text-zinc-100 overflow-hidden">
@@ -416,7 +477,8 @@ const App: React.FC = () => {
         setSearchTerm={setSearchTerm}
         isOffline={isOffline}
         authUserId={authUserId}
-        onManualLogin={handleManualLogin}
+        onManualLogin={() => setAuthUserId('')}
+        onLogout={handleSignOut}
         onOpenStartupGuide={() => setIsStartupGuideOpen(true)}
         onTestNotification={handleTestNotification}
         onCheckUpdates={handleCheckForUpdates}
@@ -433,24 +495,26 @@ const App: React.FC = () => {
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setIsMobileMenuOpen(true)}
-                className="text-zinc-400 hover:text-white p-1 -ml-1"
+                aria-label="Abrir menu"
+                className="text-zinc-400 hover:text-white p-1 -ml-1 min-w-[44px] min-h-[44px] flex items-center justify-center"
               >
                 <Menu size={24} />
               </button>
               <div className="flex flex-col">
                 <span className="text-[10px] font-bold font-mono text-zinc-300">v{APP_VERSION}</span>
-                <span className={`text-[10px] font-bold ${authUserId ? "text-green-500" : "text-red-500"}`}>
-                  {authUserId ? "Online" : "Offline"}
+                <span className="text-[10px] font-bold text-green-500">
+                  {isOffline ? 'Sem rede agora' : 'Online'}
                 </span>
               </div>
             </div>
 
-            {/* Direita: Status Offline (simplificado) */}
-            <div className="flex gap-2 items-center">
-              {isOffline && (
-                <span className="w-2 h-2 rounded-full bg-orange-500 animate-pulse" title="Offline" />
-              )}
-            </div>
+            {/* Direita: sair da conta, sempre acessível */}
+            <button
+              onClick={handleSignOut}
+              className="flex items-center gap-2 text-sm text-zinc-300 hover:text-white min-h-[44px] px-3 rounded-lg border border-zinc-800"
+            >
+              <LogOut size={16} /> Sair
+            </button>
           </div>
 
           <div className="relative">
@@ -469,51 +533,81 @@ const App: React.FC = () => {
           {/* Efeito de Gradiente UX Premium no topo (Desktop) */}
           <div className="hidden md:block absolute top-0 left-0 w-full h-8 bg-gradient-to-b from-background to-transparent z-10 pointer-events-none" />
 
-          <header className="mb-8">
-            <h1 className="text-3xl font-bold tracking-tight">
-              {activeTab === 'pending' ? 'Missões Pendentes' : activeTab === 'completed' ? 'Histórico' : 'Configurações'}
-            </h1>
-            <p className="text-zinc-500 mt-1">
-              {activeTab === 'pending'
-                ? `Você tem ${displayedPending.length} tarefas ativas.`
-                : 'Revise suas conquistas passadas.'
-              }
-            </p>
+          <header className="mb-8 flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight">
+                {activeTab === 'pending' ? 'Missões Pendentes' : activeTab === 'completed' ? 'Histórico' : 'Configurações'}
+              </h1>
+              <p className="text-zinc-500 mt-1">
+                {activeTab === 'pending'
+                  ? (loadedPending
+                      ? `Você tem ${displayedPending.length} tarefas ativas.`
+                      : 'Carregando suas tarefas…')
+                  : 'Revise suas conquistas passadas.'
+                }
+              </p>
+            </div>
+            <button
+              onClick={handleSignOut}
+              className="hidden md:flex items-center gap-2 text-sm text-zinc-300 hover:text-white min-h-[44px] px-3 rounded-lg border border-zinc-800 shrink-0"
+            >
+              <LogOut size={16} /> Sair
+            </button>
           </header>
 
           {activeTab === 'settings' ? (
             <SettingsView
               version={APP_VERSION}
               userId={authUserId}
+              tasks={[...pendingTasks, ...completedTasks]}
+              onLogout={handleSignOut}
               onTestNotification={handleTestNotification}
               onCheckUpdates={handleCheckForUpdates}
               onOpenStartupGuide={() => setIsStartupGuideOpen(true)}
             />
           ) : activeTab === 'pending' ? (
             <>
-              <div className={isProcessing ? "opacity-50 pointer-events-none transition-opacity" : "transition-opacity"}>
-                <QuickAddInput onAdd={handleQuickAdd} />
-              </div>
+              <QuickAddInput onAdd={handleQuickAdd} />
 
-              <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 ${isProcessing ? 'opacity-70' : ''}`}>
-                {displayedPending.length > 0 ? (
-                  displayedPending.map(task => (
-                    <TaskCard
-                      key={task.id}
-                      task={task}
-                      onComplete={initiateComplete}
-                      onPin={handlePin}
-                      onEdit={handleEditTask}
-                      onDelete={handleDeleteTask}
-                    />
-                  ))
-                ) : (
-                  <div className="col-span-full py-20 text-center text-zinc-600">
-                    {searchTerm ? 'Nenhuma tarefa encontrada.' : 'Tudo limpo. Descanse.'}
-                  </div>
-                )}
-              </div>
+              {loadError ? (
+                <div role="alert" className="rounded-2xl border border-red-900 bg-red-950/50 p-6 text-center space-y-4">
+                  <p className="text-red-200 text-sm">{loadError}</p>
+                  <button
+                    onClick={() => setSubscriptionNonce(n => n + 1)}
+                    className="min-h-[48px] px-5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-sm font-bold"
+                  >
+                    Tentar de novo
+                  </button>
+                </div>
+              ) : !loadedPending ? (
+                skeletonCards
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {displayedPending.length > 0 ? (
+                    displayedPending.map(task => (
+                      <TaskCard
+                        key={task.id}
+                        task={task}
+                        onComplete={initiateComplete}
+                        onPin={handlePin}
+                        onEdit={handleEditTask}
+                        onDelete={handleDeleteTask}
+                      />
+                    ))
+                  ) : (
+                    <div className="col-span-full py-20 text-center text-zinc-600">
+                      {searchTerm.trim() ? 'Nenhuma tarefa encontrada.' : 'Tudo limpo. Descanse.'}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
+          ) : !loadedCompleted ? (
+            <div className="space-y-3" aria-busy="true" aria-label="Carregando histórico">
+              {[0, 1, 2, 3].map(i => (
+                <div key={i} className="h-16 rounded-lg bg-zinc-900 border border-zinc-800 animate-pulse" />
+              ))}
+            </div>
           ) : (
             <div className="space-y-8">
               {Object.keys(groupedCompleted).sort((a, b) => Number(b) - Number(a)).map(year => (
@@ -552,10 +646,6 @@ const App: React.FC = () => {
         </div>
       </main>
 
-      {/* Elementos Flutuantes */}
-      {/* Elementos Flutuantes (Removido por solicitação) */}
-      {/* <FloatingWidget tasks={pendingTasks} onNewTask={handleNewTask} /> */}
-
       {/* Modais */}
       <TaskForm
         isOpen={isFormOpen}
@@ -569,7 +659,7 @@ const App: React.FC = () => {
         isOpen={!!completeModalTask}
         task={completeModalTask}
         onClose={() => setCompleteModalTask(null)}
-        onConfirm={confirmComplete}
+        onConfirm={saveCompletionNote}
       />
 
       <StartupGuide
@@ -582,7 +672,8 @@ const App: React.FC = () => {
         onClose={() => setIsMobileMenuOpen(false)}
         authUserId={authUserId}
         isOffline={isOffline}
-        onManualLogin={handleManualLogin}
+        onManualLogin={() => setAuthUserId('')}
+        onLogout={handleSignOut}
         onOpenStartupGuide={() => setIsStartupGuideOpen(true)}
         onTestNotification={handleTestNotification}
         onCheckUpdates={handleCheckForUpdates}

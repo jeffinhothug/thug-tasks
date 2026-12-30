@@ -1,109 +1,155 @@
 import {
   collection,
-  addDoc,
+  setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   doc,
   query,
   where,
   getDocs,
   onSnapshot,
-  Timestamp,
   writeBatch
 } from "firebase/firestore";
 import { db, auth } from "./firebase";
 export { auth }; // Re-export for App usage
-import { Task, TaskPriority, NewTaskInput, GroupedCompletedTasks } from "../types";
+import { Task, TaskPriority, NewTaskInput, GroupedCompletedTasks, TaskSaveAttempt } from "../types";
 import dayjs from "dayjs";
 
 const COLLECTION_NAME = "tasks";
 
-// --- Auxiliares de Resiliência (Modo Tanque de Guerra) ---
+// --- Datas só-dia (erro 78) ---
+// dueDate é dia local 'YYYY-MM-DD'. Ler com new Date()/toISOString() vira
+// meia-noite UTC e mostra o dia anterior em Brasília. Registros antigos
+// com ISO completo são convertidos para o dia local na leitura.
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
-const withTimeout = <T>(promise: Promise<T>, message: string, timeoutMs: number = 30000): Promise<T> => {
-  const timeout = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error(message)), timeoutMs)
-  );
-  return Promise.race([promise, timeout]);
+export const parseDueDate = (value: string) =>
+  DAY_ONLY.test(value) ? dayjs(`${value}T12:00:00`) : dayjs(value);
+
+export const toDayOnly = (value: string): string =>
+  DAY_ONLY.test(value) ? value : dayjs(value).format('YYYY-MM-DD');
+
+// --- Salvar sem perder nem duplicar ---
+// A escrita só é considerada salva quando o Firestore confirma (a promise
+// resolve). Se demorar demais, NÃO é erro definitivo: com o cache
+// persistente a escrita fica enfileirada no aparelho e sincroniza quando
+// a rede voltar. A mensagem diz isso e o formulário fica aberto com o
+// digitado; tocar Salvar de novo grava no mesmo id, sem duplicar.
+const SAVE_TIMEOUT_MS = 20000;
+
+export class SaveTimeoutError extends Error {
+  constructor() {
+    super("Ainda sem confirmação do servidor. A tarefa pode estar enfileirada neste aparelho e sincronizar quando a rede voltar. Toque em Salvar de novo para conferir — não duplica.");
+    this.name = "SaveTimeoutError";
+  }
+}
+
+const withTimeout = <T>(promise: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new SaveTimeoutError()), SAVE_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
+// Erro do Firestore vira mensagem em PT, sem detalhe interno na tela.
+const friendlyError = (error: unknown, action: string): Error => {
+  if (error instanceof SaveTimeoutError) return error;
+  const code = (error as { code?: string })?.code;
+  if (code === 'permission-denied') {
+    return new Error(`Sem permissão para ${action}. Saia e entre de novo com a sua conta.`);
+  }
+  return new Error(`Não foi possível ${action}. Confira a conexão e tente de novo — nada do que você digitou foi apagado.`);
 };
 
 export const calculatePriority = (dueDate: string): TaskPriority => {
-  const now = dayjs();
-  const due = dayjs(dueDate);
-  const diffDays = due.diff(now, 'day');
-
+  const diffDays = parseDueDate(dueDate).startOf('day').diff(dayjs().startOf('day'), 'day');
   if (diffDays <= 3) return TaskPriority.HIGH;
   if (diffDays <= 7) return TaskPriority.MEDIUM;
   return TaskPriority.LOW;
 };
 
+// Nova tentativa de criação com id estável (ver TaskSaveAttempt).
+export const newSaveAttempt = (): TaskSaveAttempt => ({
+  id: doc(collection(db, COLLECTION_NAME)).id,
+  createdAt: new Date().toISOString()
+});
+
 // --- CRUD ---
 
-export const addTask = async (input: NewTaskInput): Promise<string> => {
-  const priority = calculatePriority(input.dueDate);
+export const addTask = async (input: NewTaskInput, attempt?: TaskSaveAttempt): Promise<string> => {
+  const { id, createdAt } = attempt ?? newSaveAttempt();
+  const { reminderTime, ...rest } = input;
 
-  // Firestore não aceita 'undefined', então removemos campos vazios
-  const safeInput = { ...input };
-  Object.keys(safeInput).forEach(key => {
-    if (safeInput[key as keyof NewTaskInput] === undefined) {
-      delete safeInput[key as keyof NewTaskInput];
-    }
+  const newTask: Record<string, unknown> = {};
+  // Firestore não aceita undefined
+  Object.entries(rest).forEach(([key, value]) => {
+    if (value !== undefined) newTask[key] = value;
   });
-
-  const newTask = {
-    ...safeInput,
-    priority,
+  Object.assign(newTask, {
+    dueDate: toDayOnly(input.dueDate),
+    priority: calculatePriority(input.dueDate),
     isPinned: input.isPinned || false,
     isCompleted: false,
-    createdAt: new Date().toISOString()
-  };
+    createdAt
+  });
+  if (reminderTime) newTask.reminderTime = reminderTime;
 
-  const docRef = await withTimeout(
-    addDoc(collection(db, COLLECTION_NAME), newTask),
-    "O servidor demorou para responder, mas sua missão deve ter sido salva localmente."
-  );
-
-  return docRef.id;
+  try {
+    // setDoc num id fixo: repetir a mesma tentativa sobrescreve o mesmo
+    // documento em vez de criar outra tarefa.
+    await withTimeout(setDoc(doc(db, COLLECTION_NAME, id), newTask));
+  } catch (error) {
+    throw friendlyError(error, 'salvar a tarefa');
+  }
+  return id;
 };
 
-export const updateTask = async (id: string, updates: Partial<Task>) => {
-  const taskRef = doc(db, COLLECTION_NAME, id);
-  // Recalcula prioridade se a data mudar
-  if (updates.dueDate) {
-    updates.priority = calculatePriority(updates.dueDate);
-  }
+export const updateTask = async (id: string, updates: Omit<Partial<Task>, 'reminderTime'> & { reminderTime?: string | null }) => {
+  const { reminderTime, ...rest } = updates;
+  const safeUpdates: Record<string, unknown> = {};
 
-  // Remove campos undefined
-  const safeUpdates = { ...updates };
-  Object.keys(safeUpdates).forEach(key => {
-    if (safeUpdates[key as keyof Task] === undefined) {
-      delete safeUpdates[key as keyof Task];
-    }
+  Object.entries(rest).forEach(([key, value]) => {
+    if (value !== undefined) safeUpdates[key] = value;
   });
 
-  await withTimeout(
-    updateDoc(taskRef, safeUpdates),
-    "Falha na sincronização da atualização (Timeout)."
-  );
+  if (updates.dueDate) {
+    safeUpdates.dueDate = toDayOnly(updates.dueDate);
+    safeUpdates.priority = calculatePriority(updates.dueDate);
+  }
+  // Desligar a hora apaga o lembrete antigo; sem isso ele continuava tocando.
+  if (reminderTime === null) safeUpdates.reminderTime = deleteField();
+  else if (reminderTime !== undefined) safeUpdates.reminderTime = reminderTime;
+
+  try {
+    await withTimeout(updateDoc(doc(db, COLLECTION_NAME, id), safeUpdates));
+  } catch (error) {
+    throw friendlyError(error, 'atualizar a tarefa');
+  }
 };
 
+// Nota é opcional: concluir sem nota NÃO apaga uma nota que já exista.
 export const completeTask = async (id: string, note?: string) => {
-  const taskRef = doc(db, COLLECTION_NAME, id);
-  await withTimeout(
-    updateDoc(taskRef, {
-      isCompleted: true,
-      completedAt: new Date().toISOString(),
-      completionNote: note || ""
-    }),
-    "Falha ao concluir missão (Timeout)."
-  );
+  const updates: Record<string, unknown> = {
+    isCompleted: true,
+    completedAt: new Date().toISOString()
+  };
+  if (note && note.trim()) updates.completionNote = note.trim();
+
+  try {
+    await withTimeout(updateDoc(doc(db, COLLECTION_NAME, id), updates));
+  } catch (error) {
+    throw friendlyError(error, 'concluir a tarefa');
+  }
 };
 
 export const deleteTask = async (id: string) => {
-  await withTimeout(
-    deleteDoc(doc(db, COLLECTION_NAME, id)),
-    "Falha ao deletar missão (Timeout)."
-  );
+  try {
+    await withTimeout(deleteDoc(doc(db, COLLECTION_NAME, id)));
+  } catch (error) {
+    throw friendlyError(error, 'excluir a tarefa');
+  }
 };
 
 // --- Subscriptions ---
@@ -122,7 +168,7 @@ export const subscribeToPendingTasks = (callback: (tasks: Task[], isOffline: boo
     tasks.sort((a, b) => {
       if (a.isPinned && !b.isPinned) return -1;
       if (!a.isPinned && b.isPinned) return 1;
-      return dayjs(a.dueDate).unix() - dayjs(b.dueDate).unix();
+      return parseDueDate(a.dueDate).unix() - parseDueDate(b.dueDate).unix();
     });
 
     callback(tasks, isOffline);
@@ -191,7 +237,14 @@ export const recalculateAllPriorities = async () => {
   if (hasUpdates) await batch.commit();
 };
 
-export const cleanupOldTasks = async () => {
+// Limpeza de concluídas antigas: NUNCA roda sozinha. Só apaga com
+// confirmação explícita de quem chamou (depois de exportar o backup).
+// O App não chama isto na abertura.
+export const cleanupOldTasks = async (
+  options: { confirmed: boolean }
+): Promise<{ deleted: number; skipped: boolean }> => {
+  if (!options.confirmed) return { deleted: 0, skipped: true };
+
   const sixMonthsAgo = dayjs().subtract(6, 'month').toISOString();
 
   const q = query(
@@ -201,13 +254,14 @@ export const cleanupOldTasks = async () => {
   );
 
   const snapshot = await getDocs(q);
-  const batch = writeBatch(db);
+  if (snapshot.empty) return { deleted: 0, skipped: false };
 
-  if (snapshot.empty) return;
+  // Lotes de até 500 (limite do writeBatch)
+  for (let i = 0; i < snapshot.docs.length; i += 500) {
+    const batch = writeBatch(db);
+    snapshot.docs.slice(i, i + 500).forEach(docSnap => batch.delete(docSnap.ref));
+    await batch.commit();
+  }
 
-  snapshot.docs.forEach(doc => {
-    batch.delete(doc.ref);
-  });
-
-  await batch.commit();
+  return { deleted: snapshot.docs.length, skipped: false };
 };

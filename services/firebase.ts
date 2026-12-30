@@ -1,12 +1,11 @@
 import { initializeApp } from "firebase/app";
 import {
   initializeFirestore,
-  memoryLocalCache, // Mudei para memória volátil (Online Only)
-  // persistentLocalCache, // Desativado a pedido do usuário
-  // persistentMultipleTabManager
+  persistentLocalCache,
+  persistentMultipleTabManager
 } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
-import { getMessaging } from "firebase/messaging";
+import { getMessaging, Messaging } from "firebase/messaging";
 
 // TODO: SUBSTITUA COM AS CONFIGURAÇÕES DO SEU PROJETO FIREBASE REAL
 const firebaseConfig = {
@@ -20,18 +19,25 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 
-// Inicialização: ONLINE ONLY (Tanque de Guerra modo Server-Side)
-// Se não salvar no servidor, não salva no celular. Igual WhatsApp.
+// Cache persistente (IndexedDB): tarefa salva sem rede fica enfileirada
+// NESTE aparelho, sobrevive a fechar/reabrir e sincroniza quando a rede
+// voltar. A confirmação de cada escrita continua sendo aguardada em
+// taskLogic — offline não finge sucesso, só não perde o digitado.
 const db = initializeFirestore(app, {
   // Força HTTP para vencer AdGuard e Firewalls
   experimentalForceLongPolling: true,
-
-  // Cache apenas na memória RAM. Fechou o app, sumiu (se não tiver ido pra nuvem).
-  localCache: memoryLocalCache()
+  localCache: persistentLocalCache({
+    tabManager: persistentMultipleTabManager()
+  })
 });
 
 const auth = getAuth(app);
-const messaging = getMessaging(app);
+let messaging: Messaging | null = null;
+try {
+  messaging = getMessaging(app);
+} catch {
+  messaging = null; // navegador sem suporte a push; o resto do app funciona
+}
 
 // O App.tsx lida com o monitoramento de Auth e login se necessário
 export { db, auth, messaging };

@@ -1,38 +1,59 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../services/firebase";
 import { Eye, EyeOff, ShieldCheck, ArrowRight } from 'lucide-react';
 import Logo from './Logo';
-import { APP_VERSION } from '../src/constants';
-
+import { APP_VERSION, MASTER_EMAIL } from '../src/constants';
 
 interface EntradaProps {
     onAuthenticated: (uid: string) => void;
 }
+
+// Erro do Firebase traduzido para o que a pessoa precisa fazer, sem jargão
+const mensagemDeErro = (code?: string): string => {
+    switch (code) {
+        case 'auth/invalid-credential':
+        case 'auth/wrong-password':
+        case 'auth/user-not-found':
+            return 'Senha incorreta. Confira e tente de novo.';
+        case 'auth/too-many-requests':
+            return 'Muitas tentativas seguidas. Espere alguns minutos e tente de novo.';
+        case 'auth/network-request-failed':
+            return 'Sem conexão com a internet. Confira a rede e tente de novo.';
+        case 'auth/user-disabled':
+            return 'Este acesso foi desativado.';
+        default:
+            return 'Não foi possível entrar agora. Tente de novo.';
+    }
+};
 
 const Entrada: React.FC<EntradaProps> = ({ onAuthenticated }) => {
     const [senha, setSenha] = useState('');
     const [showSenha, setShowSenha] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
+    const senhaRef = useRef<HTMLInputElement>(null);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (loading) return;
 
+        if (!senha) {
+            setError('Digite a senha para entrar.');
+            senhaRef.current?.focus();
+            return;
+        }
+
+        // Botão responde na hora (regra dos 0,1s): "Entrando…" e trava toque duplo
         setLoading(true);
         setError(null);
 
         try {
-            // E-mail fixo conforme solicitado
-            const email = 'master@thugtasks.com';
+            const email = MASTER_EMAIL;
             const userCredential = await signInWithEmailAndPassword(auth, email, senha);
             onAuthenticated(userCredential.user.uid);
         } catch (err: any) {
-            console.error(err);
-            setError('Acesso negado. Senha mestre incorreta.');
-
-            // Feedback tátil de erro se disponível
+            setError(mensagemDeErro(err?.code));
             if ('vibrate' in navigator) {
                 navigator.vibrate([50, 50, 50]);
             }
@@ -43,81 +64,96 @@ const Entrada: React.FC<EntradaProps> = ({ onAuthenticated }) => {
 
     return (
         <div className="min-h-screen bg-black flex items-center justify-center p-6 font-sans selection:bg-zinc-800 selection:text-white">
-            {/* Decoração de fundo */}
-            <div className="fixed inset-0 overflow-hidden pointer-events-none">
+            <div className="fixed inset-0 overflow-hidden pointer-events-none" aria-hidden>
                 <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-zinc-900/40 rounded-full blur-[120px]" />
                 <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-zinc-900/20 rounded-full blur-[120px]" />
             </div>
 
-            <div className="w-full max-w-sm z-10 animate-in fade-in slide-in-from-bottom-8 duration-1000 ease-out">
+            <div className="w-full max-w-sm z-10 animate-in">
                 <div className="text-center mb-10">
                     <div className="inline-flex items-center justify-center mb-6 drop-shadow-[0_0_15px_rgba(56,189,248,0.3)]">
                         <Logo size={80} />
                     </div>
                     <h1 className="text-2xl font-bold tracking-tight text-zinc-100 mb-1 italic">Thug Tasks</h1>
-                    <p className="text-zinc-500 text-[10px] font-mono tracking-[0.2em] uppercase">Missions & Discipline</p>
+                    <p className="text-zinc-400 text-sm">Suas tarefas, sem distração.</p>
                 </div>
 
-                <form onSubmit={handleSubmit} className="space-y-4">
-                    {/* Campo de usuário oculto para que o navegador (Chrome/Google) reconheça e peça para salvar a senha */}
+                <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                    {/* Campo de usuário oculto para o navegador reconhecer e oferecer salvar a senha */}
                     <input
                         type="email"
                         name="username"
-                        value="master@thugtasks.com"
+                        value={MASTER_EMAIL}
                         readOnly
                         className="hidden"
                         autoComplete="username"
+                        aria-hidden="true"
+                        tabIndex={-1}
                     />
 
-                    <div className="relative group">
-                        <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                            <ShieldCheck size={18} className="text-zinc-600 group-focus-within:text-zinc-400 transition-colors" />
+                    <div>
+                        <label htmlFor="entrada-senha" className="sr-only">Senha</label>
+                        <div className="relative group">
+                            <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none" aria-hidden>
+                                <ShieldCheck size={18} className="text-zinc-400 group-focus-within:text-sky-300 transition-colors" />
+                            </div>
+                            <input
+                                ref={senhaRef}
+                                id="entrada-senha"
+                                type={showSenha ? "text" : "password"}
+                                name="password"
+                                value={senha}
+                                onChange={(e) => { setSenha(e.target.value); if (error) setError(null); }}
+                                placeholder="Sua senha"
+                                autoComplete="current-password"
+                                aria-invalid={!!error}
+                                aria-describedby={error ? 'entrada-erro' : undefined}
+                                className="w-full min-h-[52px] bg-zinc-900/50 border border-zinc-700 rounded-xl pl-11 pr-14 py-4 text-base text-white placeholder-zinc-400 focus:outline-none focus:border-sky-500 focus:bg-zinc-900 transition-colors"
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowSenha(!showSenha)}
+                                aria-label={showSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                                aria-pressed={showSenha}
+                                className="absolute right-1 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 active:scale-95 transition"
+                            >
+                                {showSenha ? <EyeOff size={20} aria-hidden /> : <Eye size={20} aria-hidden />}
+                            </button>
                         </div>
-                        <input
-                            type={showSenha ? "text" : "password"}
-                            name="password"
-                            value={senha}
-                            onChange={(e) => setSenha(e.target.value)}
-                            placeholder="Senha Mestra"
-                            required
-                            autoFocus
-                            autoComplete="current-password"
-                            className="w-full bg-zinc-900/50 border border-zinc-800 rounded-xl pl-11 pr-12 py-4 text-white placeholder-zinc-600 focus:outline-none focus:border-zinc-600 focus:bg-zinc-900 transition-all duration-300"
-                        />
-                        <button
-                            type="button"
-                            onClick={() => setShowSenha(!showSenha)}
-                            className="absolute inset-y-0 right-0 pr-4 flex items-center text-zinc-600 hover:text-zinc-400 transition-colors"
-                        >
-                            {showSenha ? <EyeOff size={18} /> : <Eye size={18} />}
-                        </button>
                     </div>
 
                     {error && (
-                        <div className="text-red-500 text-xs text-center font-medium animate-in fade-in zoom-in-95">
+                        <div
+                            id="entrada-erro"
+                            role="alert"
+                            className="text-red-200 text-sm text-center font-medium bg-red-950/60 border border-red-900 rounded-xl px-4 py-3 animate-in"
+                        >
                             {error}
                         </div>
                     )}
 
                     <button
                         type="submit"
-                        disabled={loading || !senha}
-                        className="w-full bg-white text-black font-bold py-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-300 hover:bg-zinc-200 active:scale-[0.98] disabled:opacity-50 disabled:active:scale-100 shadow-xl"
+                        disabled={loading}
+                        aria-busy={loading}
+                        className="w-full min-h-[52px] bg-white text-black font-bold py-4 rounded-xl flex items-center justify-center gap-2 transition hover:bg-zinc-200 active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100 shadow-xl"
                     >
                         {loading ? (
-                            <div className="w-5 h-5 border-2 border-black/20 border-t-black rounded-full animate-spin" />
+                            <>
+                                <span className="w-5 h-5 border-2 border-black/20 border-t-black rounded-full animate-spin" aria-hidden />
+                                Entrando…
+                            </>
                         ) : (
                             <>
                                 Entrar
-                                <ArrowRight size={18} />
+                                <ArrowRight size={18} aria-hidden />
                             </>
                         )}
                     </button>
                 </form>
 
                 <footer className="mt-12 text-center">
-                    <p className="text-[10px] font-mono text-zinc-800 tracking-widest uppercase">System Lockdown v{APP_VERSION}</p>
-
+                    <p className="text-xs font-mono text-zinc-400">Thug Tasks v{APP_VERSION}</p>
                 </footer>
             </div>
         </div>

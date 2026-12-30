@@ -1,12 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { NewTaskInput } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { NewTaskInput, TaskSaveAttempt } from '../types';
 import { X, Calendar, Pin, Clock, Trash2 } from 'lucide-react';
 import dayjs from 'dayjs';
+import { newSaveAttempt, toDayOnly } from '../services/taskLogic';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (task: NewTaskInput) => Promise<void>;
+  onSubmit: (task: NewTaskInput, attempt: TaskSaveAttempt) => Promise<void>;
   initialData?: Partial<NewTaskInput>;
   onDelete?: () => void;
 }
@@ -19,14 +20,21 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
   const [hasTime, setHasTime] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Mesma tentativa enquanto o formulário estiver aberto: se salvar der
+  // timeout e ele tocar Salvar de novo, grava no mesmo id, sem duplicar.
+  const attemptRef = useRef<TaskSaveAttempt | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setTitle(initialData?.title || '');
       setDescription(initialData?.description || '');
-      // Default due date: tomorrow
-      setDueDate(initialData?.dueDate ? dayjs(initialData.dueDate).format('YYYY-MM-DD') : dayjs().add(1, 'day').format('YYYY-MM-DD'));
+      // Prazo é dia local 'YYYY-MM-DD' (erro 78: sem toISOString/UTC).
+      // Padrão: amanhã.
+      setDueDate(initialData?.dueDate ? toDayOnly(initialData.dueDate) : dayjs().add(1, 'day').format('YYYY-MM-DD'));
       setIsPinned(initialData?.isPinned || false);
+      setError(null);
+      attemptRef.current = null;
 
       if (initialData?.reminderTime) {
         setHasTime(true);
@@ -40,24 +48,37 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title || !dueDate) return;
+    if (loading) return; // toque duplo não salva duas vezes
+    if (!title.trim()) {
+      setError('Dê um título para a tarefa.');
+      return;
+    }
+    if (!dueDate) {
+      setError('Escolha o prazo da tarefa.');
+      return;
+    }
+    if (hasTime && !reminderTime) {
+      setError('Escolha a hora do lembrete ou desligue a hora.');
+      return;
+    }
 
     setLoading(true);
+    setError(null);
+    if (!attemptRef.current) attemptRef.current = newSaveAttempt();
     try {
-      let finalReminder = undefined;
-      if (hasTime && reminderTime) {
-        // Combine due date with reminder time
-        finalReminder = dayjs(`${dueDate}T${reminderTime}`).toISOString();
-      }
-
       await onSubmit({
-        title,
+        title: title.trim(),
         description,
-        dueDate: dayjs(dueDate).toISOString(), // Keep due date pure
-        reminderTime: finalReminder,
+        dueDate, // dia local, do jeito que ele escolheu
+        // Hora desligada manda null: apaga o lembrete antigo no Firestore.
+        reminderTime: hasTime ? dayjs(`${dueDate}T${reminderTime}`).toISOString() : null,
         isPinned
-      });
+      }, attemptRef.current);
+      // Só fecha depois da confirmação do Firestore.
       onClose();
+    } catch (err) {
+      // Erro: modal continua aberto com tudo que foi digitado.
+      setError(err instanceof Error ? err.message : 'Não foi possível salvar. Tente de novo.');
     } finally {
       setLoading(false);
     }
@@ -74,7 +95,7 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
             <h2 className="text-lg font-semibold text-zinc-100">
               {initialData?.title ? 'Editar Tarefa' : 'Nova Missão'}
             </h2>
-            <button type="button" onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
+            <button type="button" onClick={onClose} disabled={loading} aria-label="Fechar" className="text-zinc-500 hover:text-white transition-colors disabled:opacity-50 min-w-[44px] min-h-[44px] flex items-center justify-center">
               <X size={20} />
             </button>
           </div>
@@ -90,7 +111,7 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                 placeholder="O que precisa ser feito?"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                required
+                disabled={loading}
               />
             </div>
 
@@ -103,6 +124,7 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                 placeholder="Adicione contexto..."
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
+                disabled={loading}
               />
             </div>
 
@@ -117,7 +139,7 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-zinc-100 focus:outline-none focus:border-sky-500 transition-colors [color-scheme:dark]"
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
-                  required
+                  disabled={loading}
                 />
               </div>
 
@@ -130,6 +152,8 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                   <button
                     type="button"
                     onClick={() => setHasTime(!hasTime)}
+                    disabled={loading}
+                    aria-pressed={hasTime}
                     className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded transition-colors ${hasTime ? 'bg-sky-500/20 text-sky-400' : 'bg-zinc-800 text-zinc-500 hover:text-zinc-300'}`}
                   >
                     {hasTime ? 'ON' : 'OFF'}
@@ -141,6 +165,7 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                     className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-zinc-100 focus:outline-none focus:border-sky-500 transition-colors [color-scheme:dark]"
                     value={reminderTime}
                     onChange={(e) => setReminderTime(e.target.value)}
+                    disabled={loading}
                   />
                 ) : (
                   <div className="w-full bg-zinc-900/20 border border-zinc-800/50 rounded-lg p-3 text-zinc-600 text-sm italic select-none">
@@ -154,6 +179,8 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                 <button
                   type="button"
                   onClick={() => setIsPinned(!isPinned)}
+                  disabled={loading}
+                  aria-pressed={isPinned}
                   className={`w-full flex items-center justify-center gap-2 p-3 rounded-lg border transition-all ${isPinned
                     ? 'bg-zinc-800 border-sky-500 text-sky-400'
                     : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:border-zinc-700'
@@ -164,6 +191,12 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                 </button>
               </div>
             </div>
+
+            {error && (
+              <p role="alert" className="text-sm text-red-300 bg-red-950/60 border border-red-900 rounded-lg px-3 py-2">
+                {error}
+              </p>
+            )}
           </div>
 
           <div className="p-4 border-t border-zinc-800 bg-zinc-900/50 flex justify-between items-center gap-3">
@@ -172,8 +205,10 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
                 <button
                   type="button"
                   onClick={onDelete}
-                  className="px-4 py-2 text-sm text-red-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                  disabled={loading}
+                  className="px-4 py-2 text-sm text-red-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors disabled:opacity-50 min-h-[44px]"
                   title="Excluir"
+                  aria-label="Excluir tarefa"
                 >
                   <Trash2 size={18} />
                 </button>
@@ -183,14 +218,15 @@ const TaskForm: React.FC<Props> = ({ isOpen, onClose, onSubmit, initialData, onD
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-sm text-zinc-400 hover:text-white transition-colors"
+                disabled={loading}
+                className="px-4 py-2 text-sm text-zinc-400 hover:text-white transition-colors disabled:opacity-50 min-h-[44px]"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={loading}
-                className="px-6 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold rounded-lg transition-colors shadow-lg shadow-sky-900/20 disabled:opacity-50"
+                className="px-6 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold rounded-lg transition-colors shadow-lg shadow-sky-900/20 disabled:opacity-50 min-h-[44px]"
               >
                 {loading ? 'Salvando...' : 'Salvar'}
               </button>

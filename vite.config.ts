@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
         manifest: {
           name: 'Thug Tasks',
           short_name: 'ThugTasks',
-          description: 'Gerenciador de tarefas minimalista e offline-first',
+          description: 'Gerenciador pessoal de tarefas com prazo e prioridade automática',
           theme_color: '#09090b',
           background_color: '#09090b',
           display: 'standalone',

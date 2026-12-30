@@ -1,8 +1,7 @@
 import React from 'react';
-import { LayoutList, CheckSquare, Plus, Search, MonitorPlay, Bell, RefreshCw, Settings } from 'lucide-react';
+import { LayoutList, CheckSquare, Plus, Search, Settings, LogOut } from 'lucide-react';
 import Logo from './Logo';
 import { APP_VERSION } from '../src/constants';
-
 
 interface Props {
   activeTab: 'pending' | 'completed' | 'settings';
@@ -16,98 +15,118 @@ interface Props {
   onOpenStartupGuide: () => void;
   onTestNotification: () => void;
   onCheckUpdates: () => void;
+  /** Novo: App passa signOut aqui. Sem a prop, o botão Sair não aparece. */
+  onLogout?: () => void;
 }
 
-// ... interface ...
+const navButton = (active: boolean) =>
+  `flex flex-col items-center justify-center gap-1 min-w-[44px] min-h-[44px] px-2 py-2 rounded-lg transition-colors md:flex-row md:justify-start md:gap-3 md:p-3 md:w-full md:min-h-[48px] ${active
+    ? 'text-sky-400 md:bg-zinc-800 md:text-white'
+    : 'text-zinc-400 hover:text-zinc-100 md:hover:bg-zinc-900'
+  }`;
 
-const Sidebar: React.FC<Props> = ({ activeTab, setActiveTab, onNewTask, searchTerm, setSearchTerm, isOffline, authUserId, onManualLogin, onOpenStartupGuide, onTestNotification, onCheckUpdates }) => {
+const Sidebar: React.FC<Props> = ({ activeTab, setActiveTab, onNewTask, searchTerm, setSearchTerm, isOffline, authUserId, onManualLogin, onLogout }) => {
   return (
     <div className="fixed bottom-0 left-0 w-full h-16 bg-zinc-950/90 border-t border-zinc-800 flex flex-row items-center justify-around z-40 backdrop-blur-xl md:w-64 md:h-screen md:bg-black/50 md:border-t-0 md:border-r md:flex-col md:justify-start md:items-stretch md:static md:z-20">
 
-      {/* Brand - Hidden on Mobile, Visible Desktop */}
+      {/* Brand - só desktop */}
       <div className="hidden md:flex h-20 items-center justify-start px-6 border-b border-zinc-800/50 relative">
         <Logo size={40} className="drop-shadow-[0_0_8px_rgba(56,189,248,0.2)]" />
         <span className="ml-3 font-bold text-zinc-100 tracking-tight">THUG TASKS</span>
         {isOffline && (
-          <span className="absolute top-4 right-4 w-2 h-2 rounded-full bg-orange-500 animate-pulse" title="Modo Offline (Sem Sincronização)" />
+          <span className="absolute top-4 right-4 w-2 h-2 rounded-full bg-orange-400 animate-pulse" title="Sem conexão no momento" />
         )}
       </div>
 
-      {/* New Task Button - Central FAB on Mobile, Top Button on Desktop */}
+      {/* Nova tarefa: botão central no celular, botão largo no desktop */}
       <div className="order-2 md:order-none md:p-4 -mt-8 md:mt-0 flex flex-col gap-2">
         <button
+          type="button"
           onClick={onNewTask}
-          aria-label="Nova Tarefa"
-          className="w-14 h-14 rounded-full bg-sky-500 text-white shadow-lg shadow-sky-900/40 flex items-center justify-center transition-transform active:scale-95 md:w-full md:h-auto md:bg-sky-600 md:hover:bg-sky-500 md:p-3 md:rounded-xl md:shadow-sky-900/20 md:justify-start md:gap-3"
+          aria-label="Nova tarefa"
+          className="w-14 h-14 rounded-full bg-sky-700 text-white shadow-lg shadow-sky-900/40 flex items-center justify-center transition active:scale-95 md:w-full md:min-h-[48px] md:hover:bg-sky-600 md:p-3 md:rounded-xl md:justify-start md:gap-3"
         >
-          <Plus size={24} className="md:w-5 md:h-5" />
+          <Plus size={24} className="md:w-5 md:h-5" aria-hidden />
           <span className="hidden md:block font-semibold">Nova Tarefa</span>
         </button>
 
         {!authUserId && (
           <button
+            type="button"
             onClick={onManualLogin}
-            className="hidden md:flex w-full bg-green-600 hover:bg-green-500 text-white p-2 rounded-lg text-xs font-bold items-center justify-center gap-2 animate-bounce"
+            className="hidden md:flex w-full min-h-[44px] bg-green-700 hover:bg-green-600 text-white p-2 rounded-lg text-sm font-bold items-center justify-center gap-2"
           >
-            🔌 Conectar
+            Conectar
           </button>
         )}
       </div>
 
-      {/* Nav */}
-      <nav className="flex-1 flex flex-row items-center justify-around md:flex-col md:justify-start md:px-2 md:py-4 md:space-y-2 order-1 md:order-none w-full md:w-auto">
+      {/* Nav: alvo mínimo 44px, texto de apoio zinc-400 (7,8:1 no fundo) */}
+      <nav aria-label="Principal" className="flex-1 flex flex-row items-center justify-around md:flex-col md:justify-start md:px-2 md:py-4 md:space-y-2 order-1 md:order-none w-full md:w-auto">
         <button
+          type="button"
           onClick={() => setActiveTab('pending')}
-          className={`flex flex-col items-center justify-center gap-1 p-2 rounded-lg transition-colors md:flex-row md:justify-start md:gap-3 md:p-3 md:w-full ${activeTab === 'pending' ? 'text-sky-500 md:bg-zinc-800 md:text-white' : 'text-zinc-500 hover:text-zinc-300 md:hover:bg-zinc-900'
-            }`}
+          aria-current={activeTab === 'pending' ? 'page' : undefined}
+          className={navButton(activeTab === 'pending')}
         >
-          <LayoutList size={22} className="md:w-5 md:h-5" />
-          <span className="text-[10px] md:text-base font-medium md:font-medium">Pendentes</span>
+          <LayoutList size={22} className="md:w-5 md:h-5" aria-hidden />
+          <span className="text-[11px] md:text-base font-medium">Pendentes</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('completed')}
-          className={`flex flex-col items-center justify-center gap-1 p-2 rounded-lg transition-colors md:flex-row md:justify-start md:gap-3 md:p-3 md:w-full ${activeTab === 'completed' ? 'text-sky-500 md:bg-zinc-800 md:text-white' : 'text-zinc-500 hover:text-zinc-300 md:hover:bg-zinc-900'
-            }`}
+          aria-current={activeTab === 'completed' ? 'page' : undefined}
+          className={navButton(activeTab === 'completed')}
         >
-          <CheckSquare size={22} className="md:w-5 md:h-5" />
-          <span className="text-[10px] md:text-base font-medium md:font-medium">Concluídas</span>
+          <CheckSquare size={22} className="md:w-5 md:h-5" aria-hidden />
+          <span className="text-[11px] md:text-base font-medium">Concluídas</span>
         </button>
-
 
         <button
+          type="button"
           onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center justify-center gap-1 p-2 rounded-lg transition-colors md:flex-row md:justify-start md:gap-3 md:p-3 md:w-full ${activeTab === 'settings' ? 'text-sky-500 md:bg-zinc-800 md:text-white' : 'text-zinc-500 hover:text-zinc-300 md:hover:bg-zinc-900'
-            }`}
+          aria-current={activeTab === 'settings' ? 'page' : undefined}
+          className={navButton(activeTab === 'settings')}
         >
-          <Settings size={22} className="md:w-5 md:h-5" />
-          <span className="text-[10px] md:text-base font-medium md:font-medium">Configurações</span>
+          <Settings size={22} className="md:w-5 md:h-5" aria-hidden />
+          <span className="text-[11px] md:text-base font-medium">Configurações</span>
         </button>
-
       </nav>
 
-      {/* Search - Only visible on desktop here */}
+      {/* Busca, status e sair - só desktop (no celular: menu e Configurações) */}
       <div className="hidden md:block p-4 border-t border-zinc-800 mt-auto">
         <div className="relative mb-3">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+          <label htmlFor="sidebar-busca" className="sr-only">Buscar tarefas</label>
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" aria-hidden />
           <input
+            id="sidebar-busca"
             type="text"
             placeholder="Buscar tarefas..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg pl-9 pr-4 py-2 text-sm text-zinc-200 focus:outline-none focus:border-zinc-600 transition-colors"
+            className="w-full min-h-[44px] bg-zinc-900 border border-zinc-700 rounded-lg pl-9 pr-4 py-2 text-sm text-zinc-100 placeholder-zinc-400 focus:outline-none focus:border-sky-500 transition-colors"
           />
         </div>
         {isOffline && (
-          <div className="text-xs text-orange-500 font-medium text-center bg-orange-500/10 py-1 px-2 rounded border border-orange-500/20">
-            ⚠️ Offline / Não Sincronizado
+          <div className="text-xs text-orange-300 font-medium text-center bg-orange-500/10 py-2 px-2 rounded border border-orange-500/30 mb-3">
+            Sem conexão no momento
           </div>
         )}
-        <div className="mt-2 text-[10px] font-mono text-center flex flex-col gap-1">
+        {authUserId && onLogout && (
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full min-h-[44px] mb-3 flex items-center justify-center gap-2 rounded-lg border border-zinc-700 text-zinc-200 font-semibold hover:bg-zinc-900 active:scale-[0.98] transition"
+          >
+            <LogOut size={18} aria-hidden /> Sair
+          </button>
+        )}
+        {/* Sem UID na tela: só o estado que importa */}
+        <div className="text-xs font-mono text-center flex flex-col gap-1">
           <span className="text-zinc-400 font-bold">v{APP_VERSION}</span>
-
-          <span className={authUserId ? "text-green-700" : "text-red-500 font-bold"}>
-            {authUserId ? `User: ${authUserId.slice(0, 5)}...` : 'NÃO AUTENTICADO'}
+          <span className={authUserId ? "text-green-400" : "text-red-300 font-bold"}>
+            {authUserId ? 'Conectado' : 'Não conectado'}
           </span>
         </div>
       </div>

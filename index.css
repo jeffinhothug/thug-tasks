@@ -8,7 +8,26 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* Scrollbar customizada para visual premium */
+  /* Link com cara de botão nunca cai no azul padrão do navegador (erro 75) */
+  a {
+    color: inherit;
+  }
+
+  /* Foco visível no teclado, sem depender de hover */
+  :focus-visible {
+    outline: 2px solid #7dd3fc; /* sky-300 sobre zinc-950 */
+    outline-offset: 2px;
+  }
+
+  /* Campo com 16px no celular: o iOS não dá zoom sozinho ao tocar */
+  @media (max-width: 767px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+
   ::-webkit-scrollbar {
     @apply w-1.5 h-1.5;
   }
@@ -26,17 +45,27 @@
   .glass {
     @apply bg-white/5 backdrop-blur-md border border-white/10 shadow-xl;
   }
-  
+
   .glass-dark {
     @apply bg-black/40 backdrop-blur-xl border border-zinc-800/50 shadow-2xl;
   }
 
   .thug-button {
-    @apply transition-all duration-300 hover:scale-[1.02] active:scale-95 disabled:opacity-50 disabled:pointer-events-none;
+    @apply min-h-[44px] transition-all duration-300 hover:scale-[1.02] active:scale-95 disabled:opacity-50 disabled:pointer-events-none;
   }
 }
 
-/* Animações Thug Style */
+/* animate-in/fade-in/slide-in-* eram usados sem plugin (não faziam nada).
+   Uma animação só, curta, cobre as classes já existentes. */
+@keyframes thug-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-in {
+  animation: thug-enter 0.25s ease-out both;
+}
+
 @keyframes float {
   0% { transform: translateY(0px); }
   50% { transform: translateY(-10px); }
@@ -45,4 +74,11 @@
 
 .animate-float {
   animation: float 3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-in,
+  .animate-float {
+    animation: none;
+  }
 }

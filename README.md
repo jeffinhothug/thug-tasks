@@ -1,20 +1,32 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Thug Tasks
 
-# Run and deploy your AI Studio app
+Gerenciador pessoal de tarefas, feito para uma pessoa só, com login com senha.
 
-This contains everything you need to run your app locally.
+## O que faz
 
-View your app in AI Studio: https://ai.studio/apps/drive/1E5YmnFQxZAZ8GS_nMvdzJwoAg3xi5ejS
+- Criar tarefa com prazo.
+- Prioridade automática pela proximidade do prazo.
+- Fixar tarefa no topo.
+- Concluir com nota e, se precisar, criar uma tarefa de seguimento.
+- Ver o histórico de concluídas organizado por ano e mês.
 
-## Run Locally
+## Limite importante
 
-**Prerequisites:**  Node.js
+Precisa de internet para entrar e sincronizar. O lembrete só aparece com o app aberto: não há remetente de push ativo, então com o app fechado nenhum aviso é enviado.
 
+## Rodar
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Pré-requisito: Node.js.
+
+```bash
+npm install
+npm run dev
+```
+
+## Build e deploy
+
+```bash
+npm run build
+```
+
+O build gera a pasta `dist`. O deploy é feito pelo Antigravity / Firebase Hosting publicando essa pasta `dist`.
